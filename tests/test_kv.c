@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <errno.h>
 #include <string.h>
 #include <stdio.h>
 #include <fcntl.h>
@@ -34,7 +35,7 @@ static void assert_get(char *key, char *expected)
 {
     char *value = NULL;
 
-    assert(get(key, &value) == 1);
+    assert(kv_get(key, &value) == KV_OK);
     assert(strcmp(expected, value) == 0);
 
     free(value);
@@ -44,7 +45,7 @@ static void assert_absent(char *key)
 {
     char *value = NULL;
 
-    assert(get(key, &value) == 0);
+    assert(kv_get(key, &value) == KV_NOT_FOUND);
 }
 
 // puts every record of data; returns the log size just before the last one
@@ -57,7 +58,7 @@ static off_t put_all(void)
         if (i == N - 1)
             before_last = log_size();
 
-        assert(put(data[i][0], data[i][1]) == 1);
+        assert(kv_put(data[i][0], data[i][1]) == KV_OK);
     }
 
     return before_last;
@@ -79,11 +80,11 @@ static void assert_recovered_and_writable(off_t trunc_size)
 
     assert(log_size() == trunc_size);
 
-    assert(put("river", "ganga") == 1);
+    assert(kv_put("river", "ganga") == KV_OK);
 
-    shutdown();
+    kv_close();
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
     assert_good_records();
     assert_get("river", "ganga");
@@ -110,79 +111,79 @@ static void truncate_log(off_t size)
     assert(truncate("data.log", size) != -1);
 }
 
-void test_bootup(void)
+void test_open(void)
 {
-    reset();
+    assert(kv_reset() == KV_OK);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
-    printf("test_bootup: passed\n");
+    printf("test_open: passed\n");
 }
 
 void test_put_and_get(void)
 {
-    reset();
+    assert(kv_reset() == KV_OK);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
-    assert(put("hello", "world") == 1);
+    assert(kv_put("hello", "world") == KV_OK);
 
     assert_get("hello", "world");
 
     printf("test_put_and_get: passed\n");
 }
 
-void test_put_shutdown_and_get(void)
+void test_put_close_and_get(void)
 {
-    reset();
+    assert(kv_reset() == KV_OK);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
-    assert(put("hello", "world") == 1);
+    assert(kv_put("hello", "world") == KV_OK);
 
-    shutdown();
+    kv_close();
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
     assert_get("hello", "world");
 
-    printf("test_put_shutdown_and_get: passed\n");
+    printf("test_put_close_and_get: passed\n");
 }
 
-void test_put_shutdown_and_get_absent(void)
+void test_put_close_and_get_absent(void)
 {
-    reset();
+    assert(kv_reset() == KV_OK);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
-    assert(put("hello", "world") == 1);
+    assert(kv_put("hello", "world") == KV_OK);
 
-    shutdown();
+    kv_close();
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
     assert_absent("hello100");
 
-    printf("test_put_shutdown_and_get_absent: passed\n");
+    printf("test_put_close_and_get_absent: passed\n");
 }
 
 void test_key_override(void)
 {
-    reset();
+    assert(kv_reset() == KV_OK);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
-    assert(put("hello", "world") == 1);
+    assert(kv_put("hello", "world") == KV_OK);
 
-    shutdown();
+    kv_close();
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
-    assert(put("hello", "darkness") == 1);
+    assert(kv_put("hello", "darkness") == KV_OK);
 
-    shutdown();
+    kv_close();
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
     assert_get("hello", "darkness");
 
@@ -191,19 +192,19 @@ void test_key_override(void)
 
 void test_delete(void)
 {
-    reset();
+    assert(kv_reset() == KV_OK);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
-    assert(put("hello", "world") == 1);
+    assert(kv_put("hello", "world") == KV_OK);
 
-    assert(delete("hello") == 1);
+    assert(kv_delete("hello") == KV_OK);
 
     assert_absent("hello");
 
-    shutdown();
+    kv_close();
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
     assert_absent("hello");
 
@@ -212,18 +213,18 @@ void test_delete(void)
 
 void test_torn_tail_payload(void)
 {
-    reset();
+    assert(kv_reset() == KV_OK);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
     off_t trunc_size = put_all();
 
-    shutdown();
+    kv_close();
 
     // cut the last byte of the last record's value
     truncate_log(log_size() - 1);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
     assert_recovered_and_writable(trunc_size);
 
@@ -232,18 +233,18 @@ void test_torn_tail_payload(void)
 
 void test_torn_tail_header(void)
 {
-    reset();
+    assert(kv_reset() == KV_OK);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
     off_t trunc_size = put_all();
 
-    shutdown();
+    kv_close();
 
     // leave the last record with one byte short of a full header
     truncate_log(log_size() - last_payload_len() - 1);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
     assert_recovered_and_writable(trunc_size);
 
@@ -252,18 +253,18 @@ void test_torn_tail_header(void)
 
 void test_tail_corruption(void)
 {
-    reset();
+    assert(kv_reset() == KV_OK);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
     put_all();
 
-    shutdown();
+    kv_close();
 
     // flip the last header byte of the last record; its length is unchanged
     flip_byte(log_size() - last_payload_len() - 1);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
     assert_good_records();
 
@@ -272,18 +273,18 @@ void test_tail_corruption(void)
 
 void test_mid_file_corruption(void)
 {
-    reset();
+    assert(kv_reset() == KV_OK);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 1);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
 
     put_all();
 
-    shutdown();
+    kv_close();
 
     // flip a byte inside the first record
     flip_byte(1);
 
-    assert(bootup(SYNC_ALWAYS, 0) == 0);
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_ERR_CORRUPT);
 
     printf("test_mid_file_corruption: passed\n");
 }
@@ -295,110 +296,302 @@ static void assert_all_records(void)
         assert_get(data[i][0], data[i][1]);
 }
 
-void test_bootup_rejects_bad_interval(void)
+void test_open_rejects_bad_interval(void)
 {
-    reset();
+    assert(kv_reset() == KV_OK);
 
-    assert(bootup(SYNC_INTERVAL, 0) == 0);
-    assert(bootup(SYNC_INTERVAL, -5) == 0);
+    assert(kv_open(KV_SYNC_INTERVAL, 0) == KV_ERR_INVALID);
+    assert(kv_open(KV_SYNC_INTERVAL, -5) == KV_ERR_INVALID);
 
-    // a rejected bootup must not leave the store unusable
-    assert(bootup(SYNC_NONE, 0) == 1);
+    // a rejected kv_open must not leave the store unusable
+    assert(kv_open(KV_SYNC_NONE, 0) == KV_OK);
     put_all();
     assert_all_records();
 
-    printf("test_bootup_rejects_bad_interval: passed\n");
+    printf("test_open_rejects_bad_interval: passed\n");
 }
 
 void test_sync_modes_round_trip(void)
 {
-    sync_mode_t modes[] = {SYNC_NONE, SYNC_ALWAYS, SYNC_INTERVAL};
+    kv_sync_mode_t modes[] = {KV_SYNC_NONE, KV_SYNC_ALWAYS, KV_SYNC_INTERVAL};
 
     for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++)
     {
-        int interval = modes[m] == SYNC_INTERVAL ? 50 : 0;
+        int interval = modes[m] == KV_SYNC_INTERVAL ? 50 : 0;
 
-        reset();
+        assert(kv_reset() == KV_OK);
 
-        assert(bootup(modes[m], interval) == 1);
+        assert(kv_open(modes[m], interval) == KV_OK);
         put_all();
-        assert(delete(data[0][0]) == 1);
+        assert(kv_delete(data[0][0]) == KV_OK);
         assert_absent(data[0][0]);
 
-        shutdown();
+        kv_close();
 
-        assert(bootup(modes[m], interval) == 1);
+        assert(kv_open(modes[m], interval) == KV_OK);
 
         assert_absent(data[0][0]);
         for (int i = 1; i < N; i++)
             assert_get(data[i][0], data[i][1]);
 
-        shutdown();
+        kv_close();
     }
 
     printf("test_sync_modes_round_trip: passed\n");
 }
 
 // writes before and after the interval elapses both work, so the
-// fdatasync path in SYNC_INTERVAL mode is exercised, not just skipped
+// fdatasync path in KV_SYNC_INTERVAL mode is exercised, not just skipped
 void test_sync_interval_elapses(void)
 {
-    reset();
+    assert(kv_reset() == KV_OK);
 
-    assert(bootup(SYNC_INTERVAL, 20) == 1);
+    assert(kv_open(KV_SYNC_INTERVAL, 20) == KV_OK);
 
-    assert(put(data[0][0], data[0][1]) == 1);   // within the interval: no sync
+    assert(kv_put(data[0][0], data[0][1]) == KV_OK);   // within the interval: no sync
 
     usleep(40 * 1000);
 
-    assert(put(data[1][0], data[1][1]) == 1);   // interval elapsed: syncs
-    assert(put(data[2][0], data[2][1]) == 1);
+    assert(kv_put(data[1][0], data[1][1]) == KV_OK);   // interval elapsed: syncs
+    assert(kv_put(data[2][0], data[2][1]) == KV_OK);
 
-    shutdown();
+    kv_close();
 
-    assert(bootup(SYNC_INTERVAL, 20) == 1);
+    assert(kv_open(KV_SYNC_INTERVAL, 20) == KV_OK);
     assert_all_records();
 
     printf("test_sync_interval_elapses: passed\n");
 }
 
-void test_should_sync(void)
+void test_kv_should_sync(void)
 {
-    // SYNC_NONE never syncs, whatever the times are
-    assert(should_sync(SYNC_NONE, 0, 0, 0) == 0);
-    assert(should_sync(SYNC_NONE, 1000000, 0, 10) == 0);
+    // KV_SYNC_NONE never syncs, whatever the times are
+    assert(kv_should_sync(KV_SYNC_NONE, 0, 0, 0) == 0);
+    assert(kv_should_sync(KV_SYNC_NONE, 1000000, 0, 10) == 0);
 
-    // SYNC_ALWAYS always syncs, even with no time elapsed
-    assert(should_sync(SYNC_ALWAYS, 5, 5, 0) == 1);
-    assert(should_sync(SYNC_ALWAYS, 5, 5, 1000) == 1);
+    // KV_SYNC_ALWAYS always syncs, even with no time elapsed
+    assert(kv_should_sync(KV_SYNC_ALWAYS, 5, 5, 0) == 1);
+    assert(kv_should_sync(KV_SYNC_ALWAYS, 5, 5, 1000) == 1);
 
-    // SYNC_INTERVAL syncs once now - last >= interval
-    assert(should_sync(SYNC_INTERVAL, 1000, 1000, 50) == 0);   // 0 elapsed
-    assert(should_sync(SYNC_INTERVAL, 1049, 1000, 50) == 0);   // 49 < 50
-    assert(should_sync(SYNC_INTERVAL, 1050, 1000, 50) == 1);   // exactly 50
-    assert(should_sync(SYNC_INTERVAL, 5000, 1000, 50) == 1);   // well past
+    // KV_SYNC_INTERVAL syncs once now - last >= interval
+    assert(kv_should_sync(KV_SYNC_INTERVAL, 1000, 1000, 50) == 0);   // 0 elapsed
+    assert(kv_should_sync(KV_SYNC_INTERVAL, 1049, 1000, 50) == 0);   // 49 < 50
+    assert(kv_should_sync(KV_SYNC_INTERVAL, 1050, 1000, 50) == 1);   // exactly 50
+    assert(kv_should_sync(KV_SYNC_INTERVAL, 5000, 1000, 50) == 1);   // well past
 
     // a huge interval (what the sync_interval = timestamp bug produced)
     // must keep it from syncing
-    assert(should_sync(SYNC_INTERVAL, 1050, 1000, 1000000) == 0);
+    assert(kv_should_sync(KV_SYNC_INTERVAL, 1050, 1000, 1000000) == 0);
 
-    printf("test_should_sync: passed\n");
+    printf("test_kv_should_sync: passed\n");
+}
+
+void test_kv_strerror(void)
+{
+    kv_status_t all[] = {KV_OK, KV_NOT_FOUND, KV_ERR_IO, KV_ERR_CORRUPT,
+                         KV_ERR_NOMEM, KV_ERR_SYNC, KV_ERR_INVALID, KV_ERR_OTHER};
+    int count = sizeof(all) / sizeof(all[0]);
+
+    for (int i = 0; i < count; i++)
+    {
+        const char *msg = kv_strerror(all[i]);
+
+        assert(msg != NULL && msg[0] != '\0');
+
+        // every status has its own message
+        for (int j = i + 1; j < count; j++)
+            assert(strcmp(msg, kv_strerror(all[j])) != 0);
+    }
+
+    // an out-of-range value still gets a message
+    assert(kv_strerror((kv_status_t)12345)[0] != '\0');
+
+    // errors are negative, non-errors are not
+    assert(KV_OK >= 0 && KV_NOT_FOUND >= 0);
+    assert(KV_ERR_IO < 0 && KV_ERR_CORRUPT < 0 && KV_ERR_NOMEM < 0);
+    assert(KV_ERR_SYNC < 0 && KV_ERR_INVALID < 0 && KV_ERR_OTHER < 0);
+
+    printf("test_kv_strerror: passed\n");
+}
+
+// NULL and empty keys are rejected by every call, and nothing is touched
+void test_invalid_keys(void)
+{
+    assert(kv_reset() == KV_OK);
+
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
+    put_all();
+
+    off_t size_before = log_size();
+    char *bad_keys[] = {NULL, ""};
+
+    for (int i = 0; i < 2; i++)
+    {
+        char *value = NULL;
+
+        assert(kv_put(bad_keys[i], "v") == KV_ERR_INVALID);
+        assert(kv_get(bad_keys[i], &value) == KV_ERR_INVALID);
+        assert(value == NULL);
+        assert(kv_exists(bad_keys[i]) == KV_ERR_INVALID);
+        assert(kv_delete(bad_keys[i]) == KV_ERR_INVALID);
+    }
+
+    // the rejected calls wrote nothing and changed nothing
+    assert(log_size() == size_before);
+    assert_all_records();
+
+    printf("test_invalid_keys: passed\n");
+}
+
+void test_null_value(void)
+{
+    assert(kv_reset() == KV_OK);
+
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
+    put_all();
+
+    off_t size_before = log_size();
+
+    // put rejects a NULL value
+    assert(kv_put("newkey", NULL) == KV_ERR_INVALID);
+    assert(kv_exists("newkey") == KV_NOT_FOUND);
+
+    // get rejects a NULL out-pointer, even for a key that exists
+    assert(kv_get(data[0][0], NULL) == KV_ERR_INVALID);
+
+    assert(log_size() == size_before);
+    assert_all_records();
+
+    printf("test_null_value: passed\n");
+}
+
+// an empty value is a real value: it round-trips and survives a restart
+void test_empty_value(void)
+{
+    assert(kv_reset() == KV_OK);
+
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
+
+    assert(kv_put("blank", "") == KV_OK);
+    assert_get("blank", "");
+
+    // overwriting with an empty value replaces the old one
+    assert(kv_put("fruit", "mango") == KV_OK);
+    assert(kv_put("fruit", "") == KV_OK);
+    assert_get("fruit", "");
+
+    kv_close();
+
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
+
+    assert_get("blank", "");
+    assert_get("fruit", "");
+
+    // an empty value is not a delete
+    assert(kv_exists("blank") == KV_OK);
+
+    printf("test_empty_value: passed\n");
+}
+
+void test_exists(void)
+{
+    assert(kv_reset() == KV_OK);
+
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
+
+    assert(kv_exists("hello") == KV_NOT_FOUND);
+
+    assert(kv_put("hello", "world") == KV_OK);
+    assert(kv_exists("hello") == KV_OK);
+    assert(kv_exists("hello100") == KV_NOT_FOUND);
+
+    // survives a restart
+    kv_close();
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
+    assert(kv_exists("hello") == KV_OK);
+
+    // gone after a delete, including after another restart
+    assert(kv_delete("hello") == KV_OK);
+    assert(kv_exists("hello") == KV_NOT_FOUND);
+
+    kv_close();
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
+    assert(kv_exists("hello") == KV_NOT_FOUND);
+
+    printf("test_exists: passed\n");
+}
+
+void test_reset(void)
+{
+    // nothing to remove is not an error, even when called repeatedly
+    assert(kv_reset() == KV_OK);
+    assert(kv_reset() == KV_OK);
+
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
+    put_all();
+
+    assert(kv_reset() == KV_OK);
+
+    // the log is gone, and the store is closed (closing again is harmless)
+    assert(access("data.log", F_OK) == -1 && errno == ENOENT);
+    kv_close();
+
+    // starting again gives an empty store
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
+    assert(log_size() == 0);
+    for (int i = 0; i < N; i++)
+        assert(kv_exists(data[i][0]) == KV_NOT_FOUND);
+
+    // and it is fully usable
+    put_all();
+    assert_all_records();
+
+    printf("test_reset: passed\n");
+}
+
+// if the log cannot be removed, kv_reset reports it instead of exiting
+void test_reset_failure(void)
+{
+    assert(kv_reset() == KV_OK);
+
+    // a directory named data.log makes unlink fail
+    assert(mkdir("data.log", 0755) == 0);
+
+    errno = 0;
+    assert(kv_reset() == KV_ERR_IO);
+    assert(errno == EISDIR || errno == EPERM);
+
+    assert(rmdir("data.log") == 0);
+
+    // the store still works afterwards
+    assert(kv_open(KV_SYNC_ALWAYS, 0) == KV_OK);
+    put_all();
+    assert_all_records();
+
+    printf("test_reset_failure: passed\n");
 }
 
 int main(void)
 {
-    test_bootup();
+    test_open();
     test_put_and_get();
-    test_put_shutdown_and_get();
-    test_put_shutdown_and_get_absent();
+    test_put_close_and_get();
+    test_put_close_and_get_absent();
     test_key_override();
     test_delete();
     test_torn_tail_payload();
     test_torn_tail_header();
     test_tail_corruption();
     test_mid_file_corruption();
-    test_bootup_rejects_bad_interval();
+    test_open_rejects_bad_interval();
     test_sync_modes_round_trip();
     test_sync_interval_elapses();
-    test_should_sync();
+    test_kv_should_sync();
+    test_kv_strerror();
+    test_invalid_keys();
+    test_null_value();
+    test_empty_value();
+    test_exists();
+    test_reset();
+    test_reset_failure();
 }

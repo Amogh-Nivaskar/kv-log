@@ -33,14 +33,54 @@ typedef struct
     size_t size;  // total record length (header + key + value)
 } loc_t;
 
-off_t write_offset = 0;
-hashmap_t map;
+static off_t write_offset = 0;
+static hashmap_t map;
 static int log_fd = -1;
-static sync_mode_t sync_mode;
+static kv_sync_mode_t sync_mode;
 static uint64_t last_sync = 0;
 static off_t sync_offset;
 static uint64_t sync_interval;
-bool sync_failed = false;
+static bool sync_failed = false;
+
+const char *kv_strerror(kv_status_t status)
+{
+    switch (status)
+    {
+    case KV_OK:
+        return "success";
+    case KV_NOT_FOUND:
+        return "key not found";
+    case KV_ERR_IO:
+        return "I/O error";
+    case KV_ERR_CORRUPT:
+        return "corrupt data";
+    case KV_ERR_NOMEM:
+        return "out of memory";
+    case KV_ERR_SYNC:
+        return "sync failed; reopen the store";
+    case KV_ERR_INVALID:
+        return "invalid argument";
+    case KV_ERR_OTHER:
+        return "other error (see stderr)";
+    }
+
+    return "unknown status";
+}
+
+static int valid_key(const char *key)
+{
+    return key != NULL && key[0] != '\0';
+}
+
+static kv_status_t io_error(const char *what)
+{
+    int saved = errno;
+
+    perror(what);
+    errno = saved;
+
+    return KV_ERR_IO;
+}
 
 static void encode_header(uint8_t *out, const header_t *h)
 {
@@ -86,12 +126,12 @@ static uint64_t get_timestamp_ms(void)
     return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-int should_sync(sync_mode_t mode, uint64_t now, uint64_t last_sync_time, uint64_t interval)
+int kv_should_sync(kv_sync_mode_t mode, uint64_t now, uint64_t last_sync_time, uint64_t interval)
 {
-    if (mode == SYNC_ALWAYS)
+    if (mode == KV_SYNC_ALWAYS)
         return 1;
 
-    if (mode == SYNC_INTERVAL)
+    if (mode == KV_SYNC_INTERVAL)
         return now - last_sync_time >= interval;
 
     return 0;
@@ -101,7 +141,7 @@ static int maybe_sync(off_t end_offset)
 {
     uint64_t curr_timestamp = get_timestamp_ms();
 
-    if (should_sync(sync_mode, curr_timestamp, last_sync, sync_interval))
+    if (kv_should_sync(sync_mode, curr_timestamp, last_sync, sync_interval))
     {
         if (fdatasync(log_fd) == -1)
         {
@@ -114,12 +154,12 @@ static int maybe_sync(off_t end_offset)
     return 1;
 }
 
-int bootup(sync_mode_t mode, int interval_ms)
+kv_status_t kv_open(kv_sync_mode_t mode, int interval_ms)
 {
-    if (mode == SYNC_INTERVAL && interval_ms <= 0)
+    if (mode == KV_SYNC_INTERVAL && interval_ms <= 0)
     {
-        fprintf(stderr, "bootup: SYNC_INTERVAL needs interval_ms > 0\n");
-        return 0;
+        fprintf(stderr, "kv_open: KV_SYNC_INTERVAL needs interval_ms > 0\n");
+        return KV_ERR_INVALID;
     }
 
     sync_mode = mode;
@@ -129,18 +169,17 @@ int bootup(sync_mode_t mode, int interval_ms)
     log_fd = open("data.log", O_RDWR | O_CREAT, 0644);
 
     if (log_fd == -1)
-    {
-        perror("open");
-        return 0;
-    }
+        return io_error("open");
 
     hashmap_init(&map, free);
+
+    kv_status_t status = KV_ERR_OTHER;
 
     struct stat st;
 
     if (fstat(log_fd, &st) == -1)
     {
-        perror("fstat");
+        status = io_error("fstat");
         goto fail;
     }
 
@@ -156,7 +195,7 @@ int bootup(sync_mode_t mode, int interval_ms)
 
         if (n < 0)
         {
-            perror("read_full - header");
+            status = io_error("read_full - header");
             goto fail;
         }
 
@@ -183,6 +222,7 @@ int bootup(sync_mode_t mode, int interval_ms)
         if (buf == NULL)
         {
             perror("malloc - buf");
+            status = KV_ERR_NOMEM;
             goto fail;
         }
 
@@ -190,8 +230,8 @@ int bootup(sync_mode_t mode, int interval_ms)
 
         if (n < 0)
         {
+            status = io_error("read_full - record");
             free(buf);
-            perror("read_full - record");
             goto fail;
         }
         if ((size_t)n < rec_size)
@@ -214,6 +254,7 @@ int bootup(sync_mode_t mode, int interval_ms)
 
             fprintf(stderr, "corrupt record at offset %lld\n", (long long)offset);
             free(buf);
+            status = KV_ERR_CORRUPT;
             goto fail;
         }
 
@@ -223,6 +264,7 @@ int bootup(sync_mode_t mode, int interval_ms)
         {
             perror("malloc - key");
             free(buf);
+            status = KV_ERR_NOMEM;
             goto fail;
         }
 
@@ -234,9 +276,10 @@ int bootup(sync_mode_t mode, int interval_ms)
             int r = hashmap_delete(&map, key);
             if (r == 0)
             {
-                fprintf(stderr, "hashmap_delete failed");
+                fprintf(stderr, "hashmap_delete failed: tombstone for a missing key\n");
                 free(buf);
                 free(key);
+                status = KV_ERR_CORRUPT;
                 goto fail;
             }
         }
@@ -249,6 +292,7 @@ int bootup(sync_mode_t mode, int interval_ms)
                 perror("malloc - loc");
                 free(buf);
                 free(key);
+                status = KV_ERR_NOMEM;
                 goto fail;
             }
 
@@ -258,10 +302,11 @@ int bootup(sync_mode_t mode, int interval_ms)
 
             if (r == 0)
             {
-                fprintf(stderr, "hashmap_add failed");
+                fprintf(stderr, "hashmap_add failed\n");
                 free(buf);
                 free(key);
                 free(loc);
+                status = KV_ERR_NOMEM;
                 goto fail;
             }
         }
@@ -276,7 +321,7 @@ int bootup(sync_mode_t mode, int interval_ms)
     sync_offset = write_offset;
     last_sync = get_timestamp_ms();
 
-    return 1;
+    return KV_OK;
 
 fail:
     if (log_fd != -1)
@@ -285,13 +330,16 @@ fail:
         log_fd = -1;
     }
     hashmap_destroy(&map);
-    return 0;
+    return status;
 }
 
-int put(char *key, char *value)
+kv_status_t kv_put(char *key, char *value)
 {
+    if (!valid_key(key) || value == NULL)
+        return KV_ERR_INVALID;
+
     if (sync_failed == true)
-        return 0;
+        return KV_ERR_SYNC;
 
     header_t hdr = {
         .crc = 0,
@@ -307,7 +355,7 @@ int put(char *key, char *value)
     if (buf == NULL)
     {
         perror("malloc - buf");
-        return 0;
+        return KV_ERR_NOMEM;
     }
 
     encode_header(buf, &hdr);
@@ -319,14 +367,17 @@ int put(char *key, char *value)
 
     if (write_full(log_fd, buf, rec_size, write_offset) < 0)
     {
-        perror("write_full");
+        kv_status_t status = io_error("write_full");
+        int saved_errno = errno;
+
         free(buf);
 
         // drop any half-written record so the log still ends on a record boundary
         if (ftruncate(log_fd, write_offset) == -1)
             perror("ftruncate");
 
-        return 0;
+        errno = saved_errno;
+        return status;
     }
 
     if (maybe_sync(write_offset + rec_size) == 0)
@@ -334,7 +385,7 @@ int put(char *key, char *value)
         fprintf(stderr, "maybe_sync failed\n");
         free(buf);
         sync_failed = true;
-        return 0;
+        return KV_ERR_SYNC;
     }
 
     loc_t *loc = malloc(sizeof(loc_t));
@@ -343,8 +394,7 @@ int put(char *key, char *value)
     {
         perror("malloc - loc");
         free(buf);
-        free(loc);
-        return 0;
+        return KV_ERR_NOMEM;
     }
 
     loc->offset = write_offset;
@@ -353,26 +403,29 @@ int put(char *key, char *value)
     int r = hashmap_add(&map, key, loc);
     if (r == 0)
     {
-        fprintf(stderr, "hashmap_add failed");
+        fprintf(stderr, "hashmap_add failed\n");
         free(buf);
         free(loc);
-        return 0;
+        return KV_ERR_NOMEM;
     }
 
     write_offset += rec_size;
     free(buf);
 
-    return 1;
+    return KV_OK;
 }
 
-int get(char *key, char **value)
+kv_status_t kv_get(char *key, char **value)
 {
+    if (!valid_key(key) || value == NULL)
+        return KV_ERR_INVALID;
+
     void *rawloc;
 
     int found = hashmap_get(&map, key, &rawloc);
 
     if (found == 0)
-        return 0;
+        return KV_NOT_FOUND;
 
     loc_t *loc = rawloc;
 
@@ -383,22 +436,25 @@ int get(char *key, char **value)
     if (rcd == NULL)
     {
         perror("malloc - rcd");
-        return 0;
+        return KV_ERR_NOMEM;
     }
 
     ssize_t n = read_full(log_fd, rcd, loc->size, loc->offset);
 
     if (n < 0)
     {
-        perror("read_full");
+        kv_status_t status = io_error("read_full");
+
         free(rcd);
-        return 0;
+        return status;
     }
 
     if ((size_t)n < loc->size)
     {
+        // the record is no longer fully on disk
+        fprintf(stderr, "short record at offset %lld\n", (long long)loc->offset);
         free(rcd);
-        return 0;
+        return KV_ERR_CORRUPT;
     }
 
     header_t hdr;
@@ -408,7 +464,7 @@ int get(char *key, char **value)
     {
         fprintf(stderr, "corrupt record at offset %lld\n", (long long)loc->offset);
         free(rcd);
-        return -1;
+        return KV_ERR_CORRUPT;
     }
 
     char *v = malloc(hdr.val_len + 1);
@@ -417,7 +473,7 @@ int get(char *key, char **value)
     {
         perror("malloc - v");
         free(rcd);
-        return 0;
+        return KV_ERR_NOMEM;
     }
 
     memcpy(v, rcd + val_offset, hdr.val_len);
@@ -427,13 +483,25 @@ int get(char *key, char **value)
 
     free(rcd);
 
-    return 1;
+    return KV_OK;
 }
 
-int delete(char *key)
+kv_status_t kv_exists(char *key)
 {
+    if (!valid_key(key))
+        return KV_ERR_INVALID;
+
+    // index lookup only: nothing is read from disk, so the record's CRC is not checked
+    return hashmap_get(&map, key, NULL) ? KV_OK : KV_NOT_FOUND;
+}
+
+kv_status_t kv_delete(char *key)
+{
+    if (!valid_key(key))
+        return KV_ERR_INVALID;
+
     if (sync_failed == true)
-        return 0;
+        return KV_ERR_SYNC;
 
     header_t hdr = {
         .crc = 0,
@@ -448,7 +516,7 @@ int delete(char *key)
 
     if (r == 0)
     {
-        return 1;
+        return KV_OK; // nothing to delete
     }
 
     uint8_t *buf = malloc(rec_size);
@@ -456,7 +524,7 @@ int delete(char *key)
     if (buf == NULL)
     {
         perror("malloc");
-        return 0;
+        return KV_ERR_NOMEM;
     }
 
     encode_header(buf, &hdr);
@@ -467,14 +535,17 @@ int delete(char *key)
 
     if (write_full(log_fd, buf, rec_size, write_offset) < 0)
     {
-        perror("write_full");
+        kv_status_t status = io_error("write_full");
+        int saved_errno = errno;
+
         free(buf);
 
         // drop any half-written record so the log still ends on a record boundary
         if (ftruncate(log_fd, write_offset) == -1)
             perror("ftruncate");
 
-        return 0;
+        errno = saved_errno;
+        return status;
     }
 
     if (maybe_sync(write_offset + rec_size) == 0)
@@ -482,26 +553,26 @@ int delete(char *key)
         fprintf(stderr, "maybe_sync failed\n");
         free(buf);
         sync_failed = true;
-        return 0;
+        return KV_ERR_SYNC;
     }
 
     r = hashmap_delete(&map, key);
 
     if (r == 0)
     {
-        fprintf(stderr, "hashmap_delete failed");
+        fprintf(stderr, "hashmap_delete failed\n");
         free(buf);
-        return 0;
+        return KV_ERR_NOMEM; // the key exists, so only a failed resize can fail here
     }
 
     write_offset += rec_size;
 
     free(buf);
 
-    return 1;
+    return KV_OK;
 }
 
-void shutdown()
+void kv_close(void)
 {
     if (log_fd == -1)
         return;
@@ -516,13 +587,14 @@ void shutdown()
     hashmap_destroy(&map);
 }
 
-void reset()
+kv_status_t kv_reset(void)
 {
+    // if the log can't be removed, nothing has changed and the store stays open
     if (unlink("data.log") == -1 && errno != ENOENT)
-    {
-        perror("unlink");
-        exit(1);
-    }
+        return io_error("unlink");
+
     write_offset = 0;
-    shutdown();
+    kv_close();
+
+    return KV_OK;
 }
