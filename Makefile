@@ -22,7 +22,7 @@ MAIN      = main.c
 TEST_SRCS = $(notdir $(wildcard tests/test_*.c))
 # Every OTHER src/*.c file is a subsystem (hashmap.c, kv.c, ...)
 LIB_SRCS  = $(filter-out $(MAIN), $(notdir $(wildcard src/*.c)))
-HEADERS   = $(wildcard src/*.h)
+HEADERS   = $(wildcard src/*.h tests/*.h)
 
 LIB_OBJS  = $(addprefix $(BUILD)/,$(LIB_SRCS:.c=.o))
 TESTS     = $(addprefix $(BUILD)/,$(TEST_SRCS:.c=))
@@ -43,9 +43,11 @@ $(BUILD)/%.o: %.c $(HEADERS) Makefile
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# build and run every test
+# build and run every test; suite separators are blue when printing to a terminal
 test: $(TESTS)
-	@for t in $(TESTS); do echo "== $$t =="; ./$$t || exit 1; done
+	@blue=''; reset=''; \
+	if [ -t 1 ] && [ -z "$$NO_COLOR" ]; then blue='\033[1;34m'; reset='\033[0m'; fi; \
+	for t in $(TESTS); do printf '\n%b== %s ==%b\n' "$$blue" "$$t" "$$reset"; ./$$t || exit 1; done
 
 # build and run every test under AddressSanitizer + UBSan
 asan:

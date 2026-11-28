@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "bytes.h"
+#include "test_util.h"
 
 void test_put_u32_golden(void)
 {
@@ -14,7 +15,7 @@ void test_put_u32_golden(void)
 
     assert(memcmp(b, expected, sizeof(expected)) == 0);
 
-    printf("test_put_u32_golden: passed\n");
+    TEST_PASSED();
 }
 
 void test_put_u64_golden(void)
@@ -26,7 +27,7 @@ void test_put_u64_golden(void)
 
     assert(memcmp(b, expected, sizeof(expected)) == 0);
 
-    printf("test_put_u64_golden: passed\n");
+    TEST_PASSED();
 }
 
 void test_get_u32_golden(void)
@@ -35,7 +36,7 @@ void test_get_u32_golden(void)
 
     assert(get_u32(in) == 0x04030201);
 
-    printf("test_get_u32_golden: passed\n");
+    TEST_PASSED();
 }
 
 void test_get_u64_golden(void)
@@ -44,7 +45,7 @@ void test_get_u64_golden(void)
 
     assert(get_u64(in) == 0x0807060504030201ULL);
 
-    printf("test_get_u64_golden: passed\n");
+    TEST_PASSED();
 }
 
 // a high bit set in each byte position catches sign-extension bugs,
@@ -71,7 +72,7 @@ void test_high_bit_golden(void)
     uint8_t in64[8] = {0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     assert(get_u64(in64) == 0xFFULL);
 
-    printf("test_high_bit_golden: passed\n");
+    TEST_PASSED();
 }
 
 void test_edge_values_round_trip(void)
@@ -96,7 +97,7 @@ void test_edge_values_round_trip(void)
         assert(get_u64(b) == v64[i]);
     }
 
-    printf("test_edge_values_round_trip: passed\n");
+    TEST_PASSED();
 }
 
 void test_all_ones_golden(void)
@@ -112,7 +113,7 @@ void test_all_ones_golden(void)
     put_u64(b64, UINT64_MAX);
     assert(memcmp(b64, ff64, sizeof(ff64)) == 0);
 
-    printf("test_all_ones_golden: passed\n");
+    TEST_PASSED();
 }
 
 // the helpers must write exactly 4 / 8 bytes and nothing past them
@@ -128,7 +129,7 @@ void test_no_overrun(void)
     put_u64(b, UINT64_MAX);
     assert(b[8] == 0xAA && b[9] == 0xAA);
 
-    printf("test_no_overrun: passed\n");
+    TEST_PASSED();
 }
 
 int main(void)

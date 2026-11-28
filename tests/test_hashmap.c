@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "hashmap.h"
+#include "test_util.h"
 
 void test_initialization_and_destroy()
 {
@@ -12,11 +13,9 @@ void test_initialization_and_destroy()
 
     hashmap_init(&map, NULL);
 
-    printf("test_init: passed\n");
-
     hashmap_destroy(&map);
 
-    printf("test_destroy: passed\n");
+    TEST_PASSED();
 }
 
 void test_add_and_get()
@@ -37,7 +36,7 @@ void test_add_and_get()
 
     hashmap_destroy(&map);
 
-    printf("test_add_and_get: passed\n");
+    TEST_PASSED();
 }
 
 void test_get_absent()
@@ -57,7 +56,7 @@ void test_get_absent()
 
     hashmap_destroy(&map);
 
-    printf("test_get_absent: passed\n");
+    TEST_PASSED();
 }
 
 void test_upsize()
@@ -99,7 +98,7 @@ void test_upsize()
 
     hashmap_destroy(&map);
 
-    printf("test_upsize: passed\n");
+    TEST_PASSED();
 }
 
 void test_delete()
@@ -124,7 +123,7 @@ void test_delete()
 
     hashmap_destroy(&map);
 
-    printf("test_delete: passed\n");
+    TEST_PASSED();
 }
 
 void test_downsize()
@@ -166,7 +165,7 @@ void test_downsize()
 
     hashmap_destroy(&map);
 
-    printf("test_downsize: passed\n");
+    TEST_PASSED();
 }
 
 int main(void)

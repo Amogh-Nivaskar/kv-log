@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "kv.h"
+#include "test_util.h"
 
 // most tests use the current directory as the store; the directory tests at the
 // bottom create their own
@@ -192,7 +193,7 @@ void test_open(void)
 
     kv_close(kv);
 
-    printf("test_open: passed\n");
+    TEST_PASSED();
 }
 
 void test_put_and_get(void)
@@ -205,7 +206,7 @@ void test_put_and_get(void)
 
     kv_close(kv);
 
-    printf("test_put_and_get: passed\n");
+    TEST_PASSED();
 }
 
 void test_put_close_and_get(void)
@@ -220,7 +221,7 @@ void test_put_close_and_get(void)
 
     kv_close(kv);
 
-    printf("test_put_close_and_get: passed\n");
+    TEST_PASSED();
 }
 
 void test_put_close_and_get_absent(void)
@@ -235,7 +236,7 @@ void test_put_close_and_get_absent(void)
 
     kv_close(kv);
 
-    printf("test_put_close_and_get_absent: passed\n");
+    TEST_PASSED();
 }
 
 void test_key_override(void)
@@ -254,7 +255,7 @@ void test_key_override(void)
 
     kv_close(kv);
 
-    printf("test_key_override: passed\n");
+    TEST_PASSED();
 }
 
 void test_delete(void)
@@ -273,7 +274,7 @@ void test_delete(void)
 
     kv_close(kv);
 
-    printf("test_delete: passed\n");
+    TEST_PASSED();
 }
 
 void test_torn_tail_payload(void)
@@ -293,7 +294,7 @@ void test_torn_tail_payload(void)
 
     kv_close(kv);
 
-    printf("test_torn_tail_payload: passed\n");
+    TEST_PASSED();
 }
 
 void test_torn_tail_header(void)
@@ -313,7 +314,7 @@ void test_torn_tail_header(void)
 
     kv_close(kv);
 
-    printf("test_torn_tail_header: passed\n");
+    TEST_PASSED();
 }
 
 void test_tail_corruption(void)
@@ -333,7 +334,7 @@ void test_tail_corruption(void)
 
     kv_close(kv);
 
-    printf("test_tail_corruption: passed\n");
+    TEST_PASSED();
 }
 
 void test_mid_file_corruption(void)
@@ -354,7 +355,7 @@ void test_mid_file_corruption(void)
     // a refused open must not cut anything off the log
     assert(log_size() == size_before);
 
-    printf("test_mid_file_corruption: passed\n");
+    TEST_PASSED();
 }
 
 void test_open_io_error(void)
@@ -368,7 +369,7 @@ void test_open_io_error(void)
 
     assert(rmdir(LOG_PATH) == 0);
 
-    printf("test_open_io_error: passed\n");
+    TEST_PASSED();
 }
 
 void test_open_rejects_bad_interval(void)
@@ -385,7 +386,7 @@ void test_open_rejects_bad_interval(void)
 
     kv_close(kv);
 
-    printf("test_open_rejects_bad_interval: passed\n");
+    TEST_PASSED();
 }
 
 void test_open_rejects_null_out(void)
@@ -394,7 +395,7 @@ void test_open_rejects_null_out(void)
 
     assert(try_open(KV_SYNC_ALWAYS, 0, NULL) == KV_ERR_INVALID);
 
-    printf("test_open_rejects_null_out: passed\n");
+    TEST_PASSED();
 }
 
 void test_null_handle(void)
@@ -410,7 +411,7 @@ void test_null_handle(void)
 
     kv_close(NULL); // harmless
 
-    printf("test_null_handle: passed\n");
+    TEST_PASSED();
 }
 
 void test_sync_modes_round_trip(void)
@@ -440,7 +441,7 @@ void test_sync_modes_round_trip(void)
         kv_close(kv);
     }
 
-    printf("test_sync_modes_round_trip: passed\n");
+    TEST_PASSED();
 }
 
 // writes before and after the interval elapses both work, so the
@@ -465,7 +466,7 @@ void test_sync_interval_elapses(void)
 
     kv_close(kv);
 
-    printf("test_sync_interval_elapses: passed\n");
+    TEST_PASSED();
 }
 
 void test_kv_should_sync(void)
@@ -488,7 +489,7 @@ void test_kv_should_sync(void)
     // must keep it from syncing
     assert(kv_should_sync(KV_SYNC_INTERVAL, 1050, 1000, 1000000) == 0);
 
-    printf("test_kv_should_sync: passed\n");
+    TEST_PASSED();
 }
 
 void test_kv_strerror(void)
@@ -516,7 +517,7 @@ void test_kv_strerror(void)
     assert(KV_ERR_IO < 0 && KV_ERR_CORRUPT < 0 && KV_ERR_NOMEM < 0);
     assert(KV_ERR_SYNC < 0 && KV_ERR_INVALID < 0 && KV_ERR_OTHER < 0);
 
-    printf("test_kv_strerror: passed\n");
+    TEST_PASSED();
 }
 
 // NULL and empty keys are rejected by every call, and nothing is touched
@@ -546,7 +547,7 @@ void test_invalid_keys(void)
 
     kv_close(kv);
 
-    printf("test_invalid_keys: passed\n");
+    TEST_PASSED();
 }
 
 void test_null_value(void)
@@ -569,7 +570,7 @@ void test_null_value(void)
 
     kv_close(kv);
 
-    printf("test_null_value: passed\n");
+    TEST_PASSED();
 }
 
 // an empty value is a real value: it round-trips and survives a restart
@@ -595,7 +596,7 @@ void test_empty_value(void)
 
     kv_close(kv);
 
-    printf("test_empty_value: passed\n");
+    TEST_PASSED();
 }
 
 void test_exists(void)
@@ -621,7 +622,7 @@ void test_exists(void)
 
     kv_close(kv);
 
-    printf("test_exists: passed\n");
+    TEST_PASSED();
 }
 
 // kv_reset empties the store but leaves the handle open and usable
@@ -660,7 +661,7 @@ void test_reset(void)
     assert(kv_reset(kv) == KV_OK);
     kv_close(kv);
 
-    printf("test_reset: passed\n");
+    TEST_PASSED();
 }
 
 // ---- directories and multiple stores ------------------------------------
@@ -746,7 +747,7 @@ void test_open_creates_directory(void)
     remove_store_dir(dir);
     assert(rmdir(root) == 0);
 
-    printf("test_open_creates_directory: passed\n");
+    TEST_PASSED();
 }
 
 // two stores open at the same time must not see or disturb each other
@@ -814,7 +815,7 @@ void test_two_stores_are_independent(void)
     remove_store_dir(dir_a);
     remove_store_dir(dir_b);
 
-    printf("test_two_stores_are_independent: passed\n");
+    TEST_PASSED();
 }
 
 // only the last level of the path is created
@@ -835,7 +836,7 @@ void test_open_missing_parent(void)
 
     assert(rmdir(root) == 0);
 
-    printf("test_open_missing_parent: passed\n");
+    TEST_PASSED();
 }
 
 void test_open_path_is_a_file(void)
@@ -861,7 +862,7 @@ void test_open_path_is_a_file(void)
     assert(unlink(file) == 0);
     assert(rmdir(root) == 0);
 
-    printf("test_open_path_is_a_file: passed\n");
+    TEST_PASSED();
 }
 
 void test_open_rejects_bad_dir(void)
@@ -869,7 +870,7 @@ void test_open_rejects_bad_dir(void)
     assert_dir_open_fails(NULL, KV_ERR_INVALID);
     assert_dir_open_fails("", KV_ERR_INVALID);
 
-    printf("test_open_rejects_bad_dir: passed\n");
+    TEST_PASSED();
 }
 
 int main(void)

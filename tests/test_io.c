@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "io.h"
+#include "test_util.h"
 
 #define SCRATCH "test_io_scratch.log"
 
@@ -48,7 +49,7 @@ void test_write_then_read_back(void)
 
     close_scratch(fd);
 
-    printf("test_write_then_read_back: passed\n");
+    TEST_PASSED();
 }
 
 // a large buffer at an unaligned, nonzero offset comes back byte for byte
@@ -78,7 +79,7 @@ void test_large_round_trip_at_offset(void)
     free(in);
     close_scratch(fd);
 
-    printf("test_large_round_trip_at_offset: passed\n");
+    TEST_PASSED();
 }
 
 // writing at an offset must not disturb the bytes around it
@@ -97,7 +98,7 @@ void test_write_at_offset_leaves_neighbours(void)
 
     close_scratch(fd);
 
-    printf("test_write_at_offset_leaves_neighbours: passed\n");
+    TEST_PASSED();
 }
 
 // reading past the end is not an error: it returns the bytes that exist
@@ -119,7 +120,7 @@ void test_read_short_at_eof(void)
 
     close_scratch(fd);
 
-    printf("test_read_short_at_eof: passed\n");
+    TEST_PASSED();
 }
 
 void test_read_at_or_past_eof_returns_zero(void)
@@ -135,7 +136,7 @@ void test_read_at_or_past_eof_returns_zero(void)
 
     close_scratch(fd);
 
-    printf("test_read_at_or_past_eof_returns_zero: passed\n");
+    TEST_PASSED();
 }
 
 void test_zero_length(void)
@@ -150,7 +151,7 @@ void test_zero_length(void)
 
     close_scratch(fd);
 
-    printf("test_zero_length: passed\n");
+    TEST_PASSED();
 }
 
 // real errors are -1 with the real errno, not a made-up one
@@ -166,7 +167,7 @@ void test_bad_fd(void)
     assert(write_full(-1, b, sizeof(b), 0) == -1);
     assert(errno == EBADF);
 
-    printf("test_bad_fd: passed\n");
+    TEST_PASSED();
 }
 
 void test_write_to_read_only_fd(void)
@@ -184,7 +185,7 @@ void test_write_to_read_only_fd(void)
 
     close_scratch(fd);
 
-    printf("test_write_to_read_only_fd: passed\n");
+    TEST_PASSED();
 }
 
 // /dev/full accepts the open but every write fails with ENOSPC
@@ -199,7 +200,7 @@ void test_write_to_full_device(void)
 
     close(fd);
 
-    printf("test_write_to_full_device: passed\n");
+    TEST_PASSED();
 }
 
 // the kernel does a short write at the file size limit, then fails the
@@ -244,7 +245,7 @@ void test_short_write_then_error(void)
     free(out);
     close_scratch(fd);
 
-    printf("test_short_write_then_error: passed\n");
+    TEST_PASSED();
 }
 
 // ---- open_or_create_dir and open_file_in_dir ----------------------------
@@ -327,7 +328,7 @@ void test_open_or_create_dir_creates(void)
     assert(rmdir(dir) == 0);
     assert(rmdir(root) == 0);
 
-    printf("test_open_or_create_dir_creates: passed\n");
+    TEST_PASSED();
 }
 
 // an existing directory is opened as it is: same mode, same contents
@@ -351,7 +352,7 @@ void test_open_or_create_dir_existing(void)
     assert(unlink(file) == 0);
     assert(rmdir(root) == 0);
 
-    printf("test_open_or_create_dir_existing: passed\n");
+    TEST_PASSED();
 }
 
 void test_open_or_create_dir_errors(void)
@@ -384,7 +385,7 @@ void test_open_or_create_dir_errors(void)
     assert(unlink(file) == 0);
     assert(rmdir(root) == 0);
 
-    printf("test_open_or_create_dir_errors: passed\n");
+    TEST_PASSED();
 }
 
 void test_open_file_in_dir_creates_inside_dir(void)
@@ -423,7 +424,7 @@ void test_open_file_in_dir_creates_inside_dir(void)
     assert(unlink(path) == 0);
     assert(rmdir(root) == 0);
 
-    printf("test_open_file_in_dir_creates_inside_dir: passed\n");
+    TEST_PASSED();
 }
 
 // the flags reach openat unchanged: nothing is added or dropped
@@ -465,7 +466,7 @@ void test_open_file_in_dir_passes_flags(void)
     assert(unlink(path) == 0);
     assert(rmdir(root) == 0);
 
-    printf("test_open_file_in_dir_passes_flags: passed\n");
+    TEST_PASSED();
 }
 
 void test_open_file_in_dir_errors(void)
@@ -502,7 +503,7 @@ void test_open_file_in_dir_errors(void)
     assert(unlink(path) == 0);
     assert(rmdir(root) == 0);
 
-    printf("test_open_file_in_dir_errors: passed\n");
+    TEST_PASSED();
 }
 
 // why the store keeps a directory descriptor: it keeps meaning the same
@@ -546,7 +547,7 @@ void test_dir_fd_follows_the_directory(void)
     assert(rmdir(other) == 0);
     assert(rmdir(root) == 0);
 
-    printf("test_dir_fd_follows_the_directory: passed\n");
+    TEST_PASSED();
 }
 
 int main(void)
