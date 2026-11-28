@@ -6,4 +6,7 @@
 
 ssize_t read_full(int fd, void *buf, size_t n, off_t offset);
 ssize_t write_full(int fd, const void *buf, size_t n, off_t offset);
+int open_or_create_dir(const char *path, mode_t mode);
+int open_file_in_dir(const int dirfd, const char *file, int oflags, mode_t mode);
+
 #endif

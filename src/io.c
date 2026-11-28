@@ -1,6 +1,8 @@
 #include <unistd.h>
 #include <errno.h>
 #include <stddef.h>
+#include <sys/stat.h>
+#include <fcntl.h>
 
 #include "io.h"
 
@@ -46,4 +48,30 @@ ssize_t write_full(int fd, const void *buf, size_t n, off_t offset)
         return w;
 
     return wn;
+}
+
+int open_or_create_dir(const char *path, mode_t mode)
+{
+
+    if (mkdir(path, mode) == -1 && errno != EEXIST)
+        return -1;
+
+    int dir_fd;
+    do
+    {
+        dir_fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    } while (dir_fd == -1 && errno == EINTR);
+
+    return dir_fd;
+}
+
+int open_file_in_dir(const int dirfd, const char *file, int oflags, mode_t mode)
+{
+    int file_fd;
+    do
+    {
+        file_fd = openat(dirfd, file, oflags, mode);
+    } while (file_fd == -1 && errno == EINTR);
+
+    return file_fd;
 }
