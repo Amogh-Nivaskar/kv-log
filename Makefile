@@ -10,10 +10,15 @@ ASAN_DIR  = build-asan
 BUILD = build
 
 # ---- Layout -------------------------------------------------------------
-#   src/    all program source and headers
-#   tests/  one test_*.c per test program
-#   build/  generated objects and binaries
+#   src/        all program source and headers
+#   tests/      one test_*.c per test program
+#   build/      generated objects and binaries
+#   build/run/  where the tests run: whatever they create (temporary folders, store
+#               files, and the leftovers of a failed test) stays inside the build
+#               folder, and `make clean` removes it
 vpath %.c src tests
+
+RUN_DIR = $(BUILD)/run
 
 # ---- Find files automatically -------------------------------------------
 # Main program
@@ -28,7 +33,10 @@ LIB_OBJS  = $(addprefix $(BUILD)/,$(LIB_SRCS:.c=.o))
 TESTS     = $(addprefix $(BUILD)/,$(TEST_SRCS:.c=))
 
 # ---- Targets ------------------------------------------------------------
-all: $(BUILD)/kv $(TESTS)
+all: $(BUILD)/kv $(TESTS) | $(RUN_DIR)
+
+$(RUN_DIR):
+	@mkdir -p $@
 
 # kv = main.c + all subsystems
 $(BUILD)/kv: $(BUILD)/main.o $(LIB_OBJS)
@@ -43,11 +51,15 @@ $(BUILD)/%.o: %.c $(HEADERS) Makefile
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# build and run every test; suite separators are blue when printing to a terminal
-test: $(TESTS)
+# build and run every test, from inside RUN_DIR; suite separators are blue when
+# printing to a terminal
+test: $(TESTS) | $(RUN_DIR)
 	@blue=''; reset=''; \
 	if [ -t 1 ] && [ -z "$$NO_COLOR" ]; then blue='\033[1;34m'; reset='\033[0m'; fi; \
-	for t in $(TESTS); do printf '\n%b== %s ==%b\n' "$$blue" "$$t" "$$reset"; ./$$t || exit 1; done
+	for t in $(TESTS); do \
+		printf '\n%b== %s ==%b\n' "$$blue" "$$t" "$$reset"; \
+		( cd $(RUN_DIR) && ../$$(basename $$t) ) || exit 1; \
+	done
 
 # build and run every test under AddressSanitizer + UBSan
 asan:

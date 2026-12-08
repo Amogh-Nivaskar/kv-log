@@ -3,7 +3,7 @@ build/
 build-asan/
 
 # Data files created by running the store / tests
-*.log
+*.data
 
 # Crash dumps (from segfaults, failed asserts)
 core
@@ -16,3 +16,4 @@ vgcore.*
 !.vscode/launch.json
 *.swp
 .DS_Store
+ToDo.md
