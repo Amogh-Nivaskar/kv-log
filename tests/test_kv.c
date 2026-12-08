@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "kv.h"
@@ -178,10 +180,21 @@ static void remove_store(void)
     remove_segments(STORE_DIR);
 }
 
-// removes a store directory; fails if it holds anything besides segments
+// the LOCK file a store leaves in its directory (there is none before the store has been opened)
+static void remove_lock_file(const char *dir)
+{
+    char path[PATH_CAP];
+    join_path(path, dir, "LOCK");
+
+    int rc = unlink(path);
+    assert(rc == 0 || errno == ENOENT);
+}
+
+// removes a store directory; fails if it holds anything besides segments and the LOCK file
 static void remove_store_dir(const char *dir)
 {
     remove_segments(dir);
+    remove_lock_file(dir);
     assert(rmdir(dir) == 0);
 }
 
@@ -415,10 +428,10 @@ static void truncate_segment(uint32_t id, off_t size)
 }
 
 // adds n bytes that are not a record to the end of a segment
-static void append_junk(uint32_t id, size_t n)
+static void append_junk_in(const char *dir, uint32_t id, size_t n)
 {
     char path[PATH_CAP];
-    segment_path(path, STORE_DIR, id);
+    segment_path(path, dir, id);
 
     int fd = open(path, O_WRONLY | O_APPEND);
     assert(fd != -1);
@@ -430,6 +443,11 @@ static void append_junk(uint32_t id, size_t n)
     assert(write(fd, junk, n) == (ssize_t)n);
 
     close(fd);
+}
+
+static void append_junk(uint32_t id, size_t n)
+{
+    append_junk_in(STORE_DIR, id, n);
 }
 
 static void delete_segment(uint32_t id)
@@ -1437,7 +1455,7 @@ void test_unrelated_files_are_ignored(void)
         "9999999999.data",      // does not fit in a 32-bit id
         "0000000002.DATA",      // wrong case
         "0000000003.data.tmp",  // a leftover temporary file
-        "LOCK",
+        "LOCK.old",            // close to the store's own LOCK file, but not it
         ".hidden"};
     size_t count = sizeof(junk) / sizeof(junk[0]);
 
@@ -1893,6 +1911,255 @@ void test_default_segment_size_is_not_tiny(void)
     TEST_PASSED();
 }
 
+// ---- LOCK ---------------------------------------------------------------
+
+// An open that waits for the lock instead of failing would hang the run. SIGALRM kills the
+// program after this many seconds, which is reported as a failure, so a hang cannot go unnoticed.
+#define LOCK_TEST_TIMEOUT_SECONDS 10
+
+// refused as busy: the status says I/O, errno says why, and no handle comes back
+static void assert_open_is_refused_as_busy(const char *dir)
+{
+    kv_t *other = (kv_t *)0x1; // junk, so we can tell that kv_open cleared it
+
+    errno = 0;
+    assert(try_open_dir(dir, &other) == KV_ERR_IO);
+    assert(errno == EWOULDBLOCK || errno == EAGAIN);
+    assert(other == NULL);
+}
+
+// a store directory can be open once at a time. A second open is refused, and a refused open
+// changes nothing: not the files (it never gets as far as recovery) and not the descriptors
+void test_second_open_of_a_directory_is_refused(void)
+{
+    alarm(LOCK_TEST_TIMEOUT_SECONDS);
+
+    char dir[PATH_CAP];
+    make_temp_dir(dir);
+
+    size_t fds_before = open_fd_count();
+
+    kv_t *kv = open_dir(dir);
+
+    assert(kv_put(kv, "hello", "world") == KV_OK);
+
+    size_t fds_open = open_fd_count();
+
+    // bytes that are not a record: an opener that got as far as recovery would cut them off
+    append_junk_in(dir, FIRST_SEGMENT, 10);
+
+    off_t size_with_junk = total_log_size(dir);
+
+    for (int i = 0; i < 20; i++)
+        assert_open_is_refused_as_busy(dir);
+
+    assert(total_log_size(dir) == size_with_junk);
+    assert(segment_count(dir) == 1);
+    assert(open_fd_count() == fds_open);
+
+    // the store that holds the lock carries on
+    assert_get(kv, "hello", "world");
+    assert(kv_put(kv, "tree", "banyan") == KV_OK);
+    assert_get(kv, "tree", "banyan");
+
+    kv_close(kv);
+
+    assert(open_fd_count() == fds_before);
+
+    // closing hands the lock back
+    kv = open_dir(dir);
+
+    assert_get(kv, "hello", "world");
+    assert_get(kv, "tree", "banyan");
+
+    kv_close(kv);
+
+    remove_store_dir(dir);
+
+    alarm(0);
+
+    TEST_PASSED();
+}
+
+// the lock belongs to one directory: other stores are not affected
+void test_lock_is_per_directory(void)
+{
+    alarm(LOCK_TEST_TIMEOUT_SECONDS);
+
+    char dir_a[PATH_CAP], dir_b[PATH_CAP];
+
+    make_temp_dir(dir_a);
+    make_temp_dir(dir_b);
+
+    kv_t *a = open_dir(dir_a);
+    kv_t *b = open_dir(dir_b); // a different directory: no conflict
+
+    assert_open_is_refused_as_busy(dir_a);
+    assert_open_is_refused_as_busy(dir_b);
+
+    kv_close(a);
+
+    kv_t *a_again = open_dir(dir_a); // a's directory is free again ...
+    assert_open_is_refused_as_busy(dir_b); // ... and b's still is not
+
+    kv_close(a_again);
+    kv_close(b);
+
+    remove_store_dir(dir_a);
+    remove_store_dir(dir_b);
+
+    alarm(0);
+
+    TEST_PASSED();
+}
+
+// an open that fails after it took the lock gives the lock back, whatever way it failed
+void test_failed_open_releases_the_lock(void)
+{
+    alarm(LOCK_TEST_TIMEOUT_SECONDS);
+
+    uint64_t max = data_record_size(0) + data_record_size(1);
+
+    kv_t *kv = fresh_store_sized(max);
+
+    put_all(kv);
+    kv_close(kv);
+
+    flip_byte(FIRST_SEGMENT, 1); // damage in a sealed segment: the open fails with corruption
+
+    // every attempt fails in the same way: none finds the lock still held by an earlier one
+    for (int i = 0; i < 3; i++)
+        assert_open_fails(KV_SYNC_ALWAYS, 0, KV_ERR_CORRUPT);
+
+    // same for a first segment that cannot be created
+    remove_store();
+
+    char path[PATH_CAP];
+    segment_path(path, STORE_DIR, FIRST_SEGMENT);
+
+    assert(mkdir(path, 0755) == 0);
+
+    for (int i = 0; i < 3; i++)
+        assert_open_fails(KV_SYNC_ALWAYS, 0, KV_ERR_IO);
+
+    assert(rmdir(path) == 0);
+
+    // and the store opens as soon as the cause is gone
+    kv = open_store();
+    kv_close(kv);
+
+    alarm(0);
+
+    TEST_PASSED();
+}
+
+// the lock file is the store's own: it sits in the directory, and is not a segment
+void test_lock_file_is_not_a_segment(void)
+{
+    char dir[PATH_CAP], lock[PATH_CAP];
+
+    make_temp_dir(dir);
+    join_path(lock, dir, "LOCK");
+
+    assert_missing(lock);
+
+    kv_t *kv = open_dir(dir);
+
+    assert(access(lock, F_OK) == 0);
+    assert(segment_count(dir) == 1);
+
+    assert(kv_put(kv, "hello", "world") == KV_OK);
+
+    kv_close(kv);
+
+    // it can stay between runs: the lock is the flock held on it, not its existence
+    kv = open_dir(dir);
+    assert_get(kv, "hello", "world");
+    kv_close(kv);
+
+    remove_store_dir(dir);
+
+    TEST_PASSED();
+}
+
+#define CHILD_OPENED 10
+#define CHILD_BUSY 11
+#define CHILD_OTHER 12
+
+// tries to open the store in a separate process and reports how that went
+static int child_open_result(const char *dir)
+{
+    fflush(stdout); // so output that is still buffered is not written a second time
+    fflush(stderr);
+
+    pid_t pid = fork();
+    assert(pid != -1);
+
+    if (pid == 0)
+    {
+        alarm(LOCK_TEST_TIMEOUT_SECONDS);
+
+        // Start with a stderr that has never been written to, as in a program whose first
+        // message is the refusal: the first write to a stream can change errno, and the
+        // refusal has to report EWOULDBLOCK even then. This also keeps its messages out
+        // of the test output.
+        assert(freopen("/dev/null", "w", stderr) != NULL);
+
+        kv_t *kv = NULL;
+        kv_status_t rc = try_open_dir(dir, &kv);
+
+        if (rc == KV_OK)
+        {
+            kv_close(kv);
+            _exit(CHILD_OPENED);
+        }
+
+        _exit(rc == KV_ERR_IO && (errno == EWOULDBLOCK || errno == EAGAIN) ? CHILD_BUSY : CHILD_OTHER);
+    }
+
+    int status = 0;
+
+    assert(waitpid(pid, &status, 0) == pid);
+    assert(WIFEXITED(status));
+
+    return WEXITSTATUS(status);
+}
+
+// what the lock is for: another process cannot open a store that this one has open
+void test_lock_blocks_another_process(void)
+{
+    alarm(LOCK_TEST_TIMEOUT_SECONDS * 3);
+
+    char dir[PATH_CAP];
+    make_temp_dir(dir);
+
+    kv_t *kv = open_dir(dir);
+
+    assert(kv_put(kv, "hello", "world") == KV_OK);
+
+    assert(child_open_result(dir) == CHILD_BUSY);
+
+    // the refused process did not disturb it
+    assert_get(kv, "hello", "world");
+
+    kv_close(kv);
+
+    // once it is closed, another process can have it, and finds the data
+    assert(child_open_result(dir) == CHILD_OPENED);
+
+    kv = open_dir(dir);
+
+    assert_get(kv, "hello", "world");
+
+    kv_close(kv);
+
+    remove_store_dir(dir);
+
+    alarm(0);
+
+    TEST_PASSED();
+}
+
 int main(void)
 {
     test_open();
@@ -1945,6 +2212,12 @@ int main(void)
     test_orphaned_tombstone_does_not_hide_what_follows();
     test_unreadable_segment_fails_open();
     test_default_segment_size_is_not_tiny();
+
+    test_second_open_of_a_directory_is_refused();
+    test_lock_is_per_directory();
+    test_failed_open_releases_the_lock();
+    test_lock_file_is_not_a_segment();
+    test_lock_blocks_another_process();
 
     remove_store(); // leave no segments behind in the current directory
 }

@@ -3,6 +3,10 @@
 
 #include <stdint.h>
 
+// NOTE: a forked child shouldn't use or close a handle it inherited,
+// because kv_close releases the lock for everyone sharing the descriptor.
+// A child should call kv_open itself.
+
 typedef enum
 {
     KV_SYNC_NONE,
@@ -40,6 +44,8 @@ typedef enum
 const char *kv_strerror(kv_status_t status);
 
 // opens directory `dir` and sets `kv` in `out` before returning
+// The store can be opened by one handle at a time, in this process or another. Trying to open
+// an already open directory returns KV_ERR_IO with errno of EWOULDBLOCK or EAGAIN.
 kv_status_t kv_open(const char *dir, kv_options_t options, kv_t **out);
 
 // INTERNAL, not part of the API (hence no kv_ prefix): whether a write at time
@@ -60,6 +66,7 @@ kv_status_t kv_exists(kv_t *kv, char *key);
 kv_status_t kv_delete(kv_t *kv, char *key);
 
 // syncs pending writes to disk, frees `kv` and closes the store
+// Releases the store's lock
 void kv_close(kv_t *kv);
 
 // deletes ALL data. The handle stays open and empty. The reset is synced to

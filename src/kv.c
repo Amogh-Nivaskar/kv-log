@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <assert.h>
 #include <stdbool.h>
 #include <inttypes.h>
@@ -21,11 +22,13 @@
 
 #define HEADER_SIZE 21 // Without padding
 #define INIT_SEG_ID 1
+#define LOCK_FILE "LOCK"
 
 struct kv_t
 {
     kv_options_t options;
     int dir_fd;
+    int lock_fd;
     segment_array_t segments;
     hashmap_t map;
     off_t write_offset;
@@ -410,11 +413,28 @@ kv_status_t kv_open(const char *dir, kv_options_t options, kv_t **out)
     if (kv_dirfd == -1)
         return io_error("kv_open: open - dir");
 
+    int kv_lockfd = create_file_in_dir(kv_dirfd, LOCK_FILE, O_RDONLY | O_CREAT | O_CLOEXEC, 0644);
+
+    if (kv_lockfd == -1)
+    {
+        close(kv_dirfd);
+        return io_error("kv_open: open - LOCK");
+    }
+
+    if (flock(kv_lockfd, LOCK_EX | LOCK_NB) == -1)
+    {
+        close(kv_lockfd);
+        close(kv_dirfd);
+        return io_error("kv_open: flock");
+    }
+
     DIR *kv_dir = fdopendir(kv_dirfd);
 
     if (kv_dir == NULL)
     {
         close(kv_dirfd);
+        flock(kv_lockfd, LOCK_UN);
+        close(kv_lockfd);
         return io_error("kv_open: fdopendir");
     }
 
@@ -423,6 +443,8 @@ kv_status_t kv_open(const char *dir, kv_options_t options, kv_t **out)
     if (kv == NULL)
     {
         closedir(kv_dir);
+        flock(kv_lockfd, LOCK_UN);
+        close(kv_lockfd);
         perror("kv_open: malloc - kv");
         return KV_ERR_NOMEM;
     }
@@ -431,6 +453,7 @@ kv_status_t kv_open(const char *dir, kv_options_t options, kv_t **out)
 
     *kv = (kv_t){
         .dir_fd = dup(kv_dirfd),
+        .lock_fd = kv_lockfd,
         .segments = {
             .items = NULL,
             .size = 0,
@@ -536,10 +559,15 @@ fail:
         kv->dir_fd = -1;
     }
 
+    kv_lockfd = kv->lock_fd;
+
     hashmap_destroy(&kv->map);
     free(kv->segments.items);
     free(kv);
     *out = NULL;
+    flock(kv_lockfd, LOCK_UN);
+    close(kv_lockfd);
+
     return status;
 }
 
@@ -838,10 +866,13 @@ void kv_close(kv_t *kv)
     if (fsync(kv->dir_fd) == -1)
         perror("kv_close: fsync");
 
+    int kv_lockfd = kv->lock_fd;
     close(kv->dir_fd);
     hashmap_destroy(&kv->map);
     free(kv->segments.items);
     free(kv);
+    flock(kv_lockfd, LOCK_UN);
+    close(kv_lockfd);
 }
 
 kv_status_t kv_reset(kv_t *kv)
