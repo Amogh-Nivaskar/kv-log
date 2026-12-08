@@ -171,27 +171,15 @@ int hashmap_get(hashmap_t *map, char *key, void **value)
     return 0;
 }
 
-int hashmap_delete(hashmap_t *map, char *key)
+void hashmap_delete(hashmap_t *map, char *key)
 {
-
-    float loadfactor = (float)map->size / map->capacity;
-    if (loadfactor <= DOWNSIZE_THRESHOLD && map->capacity > INITIAL_CAPACITY)
-    {
-        int rs = hashmap_resize(map, map->capacity / 2);
-        if (rs == 0)
-        {
-            perror("resize");
-            return 0;
-        }
-    }
-
     int idx = hashmap_hash(key) % map->capacity;
 
     entry_t *entry = map->entries[idx];
 
     if (entry == NULL)
     {
-        return 0;
+        goto shrink;
     }
 
     if (strcmp(entry->key, key) == 0)
@@ -201,7 +189,7 @@ int hashmap_delete(hashmap_t *map, char *key)
         free_value_if_owned(map, entry->value);
         free(entry);
         map->size -= 1;
-        return 1;
+        goto shrink;
     }
 
     entry_t *prev = entry;
@@ -215,12 +203,26 @@ int hashmap_delete(hashmap_t *map, char *key)
             free_value_if_owned(map, curr->value);
             free(curr);
             map->size -= 1;
-            return 1;
+            goto shrink;
         }
         prev = curr;
         curr = curr->nxt;
     }
-    return 0;
+
+    return;
+
+shrink:
+
+    float loadfactor = (float)map->size / map->capacity;
+    if (loadfactor <= DOWNSIZE_THRESHOLD && map->capacity > INITIAL_CAPACITY)
+    {
+        int rs = hashmap_resize(map, map->capacity / 2);
+        if (rs == 0)
+        {
+            perror("hashmap_delete: resize");
+            return;
+        }
+    }
 }
 
 void hashmap_destroy(hashmap_t *map)

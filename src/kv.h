@@ -42,8 +42,9 @@ const char *kv_strerror(kv_status_t status);
 // opens directory `dir` and sets `kv` in `out` before returning
 kv_status_t kv_open(const char *dir, kv_options_t options, kv_t **out);
 
-// whether a write at time `now` (ms) should be followed by a sync; exposed for tests
-int kv_should_sync(kv_sync_mode_t mode, uint64_t now, uint64_t last_sync_time, uint64_t interval);
+// INTERNAL, not part of the API (hence no kv_ prefix): whether a write at time
+// `now` (ms) should be followed by a sync. Declared here only so tests can call it.
+int should_sync(kv_sync_mode_t mode, uint64_t now, uint64_t last_sync_time, uint64_t interval);
 
 // key must be non-NULL and non-empty; value must be non-NULL (an empty string is fine)
 kv_status_t kv_put(kv_t *kv, char *key, char *value);

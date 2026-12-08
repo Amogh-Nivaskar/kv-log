@@ -9,20 +9,24 @@
 #include <sys/stat.h>
 #include <assert.h>
 #include <stdbool.h>
+#include <inttypes.h>
+#include <dirent.h>
 
 #include "hashmap.h"
 #include "crc.h"
 #include "bytes.h"
 #include "io.h"
 #include "kv.h"
+#include "segments.h"
 
 #define HEADER_SIZE 21 // Without padding
+#define INIT_SEG_ID 1
 
 struct kv_t
 {
     kv_options_t options;
     int dir_fd;
-    int log_fd;
+    segment_array_t segments;
     hashmap_t map;
     off_t write_offset;
     uint64_t last_sync;
@@ -40,6 +44,7 @@ typedef struct
 
 typedef struct
 {
+    uint32_t file_id;
     off_t offset; // where the record starts in the log
     size_t size;  // total record length (header + key + value)
 } loc_t;
@@ -128,7 +133,230 @@ static uint64_t get_timestamp_ms(void)
     return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-int kv_should_sync(kv_sync_mode_t mode, uint64_t now, uint64_t last_sync_time, uint64_t interval)
+static kv_status_t replay_segment(kv_t *kv, segment_t *seg)
+{
+    struct stat st;
+    if (fstat(seg->fd, &st) == -1)
+        return io_error("kv_open: fstat");
+
+    off_t file_size = st.st_size;
+
+    off_t offset = 0;
+    uint8_t rawhdr[HEADER_SIZE];
+    header_t hdr;
+
+    bool is_active_seg = seg->id == get_active_segment(&kv->segments)->id;
+
+    while (1)
+    {
+        ssize_t n = read_full(seg->fd, rawhdr, HEADER_SIZE, offset);
+
+        if (n == 0)
+            break;
+
+        if (n < 0)
+            return io_error("kv_open: read_full - header");
+
+        if ((size_t)n < HEADER_SIZE)
+        {
+            if (is_active_seg)
+            {
+                if (ftruncate(seg->fd, offset) == -1)
+                {
+                    perror("kv_open: ftruncate");
+                    return KV_ERR_IO;
+                }
+                break;
+            }
+            return KV_ERR_CORRUPT;
+        }
+
+        decode_header(rawhdr, &hdr);
+
+        size_t rec_size = HEADER_SIZE + hdr.key_len + hdr.val_len;
+
+        if (rec_size > (size_t)file_size - offset)
+        {
+            if (is_active_seg)
+            {
+                if (ftruncate(seg->fd, offset) == -1)
+                {
+                    perror("kv_open: ftruncate");
+                    return KV_ERR_IO;
+                }
+                break;
+            }
+            return KV_ERR_CORRUPT;
+        }
+
+        uint8_t *buf = malloc(rec_size);
+
+        if (buf == NULL)
+        {
+            perror("kv_open: malloc - buf");
+            return KV_ERR_NOMEM;
+        }
+
+        n = read_full(seg->fd, buf, rec_size, offset);
+
+        if (n < 0)
+        {
+            free(buf);
+            return io_error("kv_open: read_full - record");
+        }
+
+        if ((size_t)n < rec_size)
+        {
+            free(buf);
+            if (is_active_seg)
+            {
+                if (ftruncate(seg->fd, offset) == -1)
+                {
+                    perror("kv_open: ftruncate");
+                    return KV_ERR_IO;
+                }
+                break;
+            }
+            return KV_ERR_CORRUPT;
+        }
+
+        if (hdr.crc != crc32(buf + sizeof(hdr.crc), rec_size - sizeof(hdr.crc)))
+        {
+            if (offset + (off_t)rec_size == file_size)
+            {
+                free(buf);
+                if (is_active_seg)
+                {
+                    if (ftruncate(seg->fd, offset) == -1)
+                    {
+                        perror("kv_open: ftruncate");
+                        return KV_ERR_IO;
+                    }
+                    break;
+                }
+                return KV_ERR_CORRUPT;
+            }
+
+            fprintf(stderr, "kv_open: corrupt record at offset %lld\n", (long long)offset);
+            free(buf);
+            return KV_ERR_CORRUPT;
+        }
+
+        char *key = malloc(hdr.key_len + 1);
+
+        if (key == NULL)
+        {
+            perror("kv_open: malloc - key");
+            free(buf);
+            return KV_ERR_NOMEM;
+        }
+
+        memcpy(key, buf + HEADER_SIZE, hdr.key_len);
+        key[hdr.key_len] = '\0';
+
+        if (hdr.flags == 0)
+        {
+            hashmap_delete(&kv->map, key);
+        }
+        else
+        {
+            loc_t *loc = malloc(sizeof(loc_t));
+
+            if (loc == NULL)
+            {
+                perror("kv_open: malloc - loc");
+                free(buf);
+                free(key);
+                return KV_ERR_NOMEM;
+            }
+
+            loc->file_id = seg->id;
+            loc->offset = offset;
+            loc->size = rec_size;
+
+            int r = hashmap_add(&kv->map, key, loc);
+
+            if (r == 0)
+            {
+                fprintf(stderr, "kv_open: hashmap_add failed\n");
+                free(buf);
+                free(key);
+                free(loc);
+                return KV_ERR_NOMEM;
+            }
+        }
+
+        free(key);
+        free(buf);
+
+        offset += rec_size;
+    }
+
+    if (is_active_seg)
+    {
+        kv->write_offset = offset;
+        kv->last_sync = get_timestamp_ms();
+    }
+
+    return KV_OK;
+}
+
+static kv_status_t maybe_roll_new_segment(kv_t *kv, size_t rec_size)
+{
+
+    if (kv->write_offset == 0 || kv->write_offset + rec_size <= kv->options.max_seg_size)
+        return KV_OK;
+
+    segment_t *active_seg = get_active_segment(&kv->segments);
+
+    if (ftruncate(active_seg->fd, kv->write_offset) == -1)
+    {
+        perror("maybe_roll_new_segment: fdatasync");
+        return KV_ERR_IO;
+    }
+
+    if (fdatasync(active_seg->fd) == -1)
+    {
+        perror("maybe_roll_new_segment: fdatasync");
+        return KV_ERR_SYNC;
+    }
+
+    uint32_t new_id = active_seg->id + 1;
+
+    char filename[32];
+    get_segment_name(new_id, filename);
+
+    int new_fd = create_file_in_dir(kv->dir_fd, filename, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+
+    if (new_fd == -1)
+    {
+        fprintf(stderr, "maybe_roll_new_segment: create_file_in_dir\n");
+        return KV_ERR_IO;
+    }
+
+    if (fsync(kv->dir_fd) == -1)
+    {
+        perror("maybe_roll_new_segment: fsync");
+        return KV_ERR_SYNC;
+    }
+
+    segment_t new_active_seg = {
+        .fd = new_fd,
+        .id = new_id};
+
+    if (append_segment(&new_active_seg, &kv->segments) == -1)
+    {
+        fprintf(stderr, "maybe_roll_new_segment: append_segment\n");
+        close(new_fd);
+        return KV_ERR_OTHER;
+    }
+
+    kv->write_offset = 0;
+
+    return KV_OK;
+}
+
+int should_sync(kv_sync_mode_t mode, uint64_t now, uint64_t last_sync_time, uint64_t interval)
 {
     if (mode == KV_SYNC_ALWAYS)
         return 1;
@@ -143,9 +371,9 @@ static int maybe_sync(kv_t *kv)
 {
     uint64_t curr_timestamp = get_timestamp_ms();
 
-    if (kv_should_sync(kv->options.sync_mode, curr_timestamp, kv->last_sync, kv->options.interval_ms))
+    if (should_sync(kv->options.sync_mode, curr_timestamp, kv->last_sync, kv->options.interval_ms))
     {
-        if (fdatasync(kv->log_fd) == -1)
+        if (fdatasync(get_active_segment(&kv->segments)->fd) == -1)
         {
             perror("maybe_sync: fdatasync");
             return 0;
@@ -182,195 +410,134 @@ kv_status_t kv_open(const char *dir, kv_options_t options, kv_t **out)
     if (kv_dirfd == -1)
         return io_error("kv_open: open - dir");
 
-    int kv_logfd = open_file_in_dir(kv_dirfd, "data.log", O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    DIR *kv_dir = fdopendir(kv_dirfd);
 
-    if (kv_logfd == -1)
+    if (kv_dir == NULL)
     {
         close(kv_dirfd);
-        return io_error("kv_open: open - log");
+        return io_error("kv_open: fdopendir");
     }
 
     kv_t *kv = malloc(sizeof(kv_t));
 
     if (kv == NULL)
     {
-        close(kv_logfd);
-        close(kv_dirfd);
+        closedir(kv_dir);
         perror("kv_open: malloc - kv");
         return KV_ERR_NOMEM;
     }
 
+    options.max_seg_size = options.max_seg_size > 0 ? options.max_seg_size : DEF_SEG_SIZE;
+
     *kv = (kv_t){
-        .dir_fd = kv_dirfd,
-        .log_fd = kv_logfd,
+        .dir_fd = dup(kv_dirfd),
+        .segments = {
+            .items = NULL,
+            .size = 0,
+            .capacity = 0},
         .options = options,
         .sync_failed = false};
 
     hashmap_init(&kv->map, free);
 
+    struct dirent *entry;
     kv_status_t status = KV_ERR_OTHER;
 
-    struct stat st;
-
-    if (fstat(kv->log_fd, &st) == -1)
+    while ((entry = readdir(kv_dir)) != NULL)
     {
-        status = io_error("kv_open: fstat");
-        goto fail;
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+            continue;
+
+        uint32_t seg_id;
+        if (entry->d_type == DT_REG && get_segment_id(entry->d_name, &seg_id) != -1)
+        {
+            int seg_fd = open_file_in_dir(kv->dir_fd, entry->d_name, O_RDWR | O_CLOEXEC);
+
+            if (seg_fd == -1)
+            {
+                status = io_error("kv_open: open_file_in_dir");
+                goto fail;
+            }
+
+            segment_t seg = {
+                .fd = seg_fd,
+                .id = seg_id};
+
+            if (append_segment(&seg, &kv->segments) < 0)
+            {
+                status = KV_ERR_OTHER;
+                fprintf(stderr, "kv_open: append_segment");
+                goto fail;
+            }
+        }
     }
 
-    off_t file_size = st.st_size;
-
-    off_t offset = 0;
-    uint8_t rawhdr[HEADER_SIZE];
-    header_t hdr;
-
-    while (1)
+    if (kv->segments.size == 0)
     {
-        ssize_t n = read_full(kv->log_fd, rawhdr, HEADER_SIZE, offset);
+        uint32_t seg_id = INIT_SEG_ID;
 
-        if (n < 0)
+        char filename[32];
+        get_segment_name(seg_id, filename);
+
+        int seg_fd = create_file_in_dir(kv->dir_fd, filename, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+
+        if (seg_fd == -1)
         {
-            status = io_error("kv_open: read_full - header");
+            status = io_error("kv_open: create_file_in_dir");
             goto fail;
         }
 
-        if ((size_t)n < HEADER_SIZE)
+        if (fsync(kv->dir_fd) == -1)
         {
-            if (ftruncate(kv->log_fd, offset) == -1)
-                perror("kv_open: ftruncate");
-            break;
-        }
-
-        decode_header(rawhdr, &hdr);
-
-        size_t rec_size = HEADER_SIZE + hdr.key_len + hdr.val_len;
-
-        if (rec_size > (size_t)file_size - offset)
-        {
-            if (ftruncate(kv->log_fd, offset) == -1)
-                perror("kv_open: ftruncate");
-            break;
-        }
-
-        uint8_t *buf = malloc(rec_size);
-
-        if (buf == NULL)
-        {
-            perror("kv_open: malloc - buf");
-            status = KV_ERR_NOMEM;
+            perror("kv_open: fsync");
             goto fail;
         }
 
-        n = read_full(kv->log_fd, buf, rec_size, offset);
+        segment_t seg = {
+            .fd = seg_fd,
+            .id = seg_id};
 
-        if (n < 0)
-        {
-            status = io_error("kv_open: read_full - record");
-            free(buf);
-            goto fail;
-        }
-        if ((size_t)n < rec_size)
-        {
-            free(buf);
-            if (ftruncate(kv->log_fd, offset) == -1)
-                perror("kv_open: ftruncate");
-            break;
-        }
-
-        if (hdr.crc != crc32(buf + sizeof(hdr.crc), rec_size - sizeof(hdr.crc)))
-        {
-            if (offset + (off_t)rec_size == file_size)
-            {
-                free(buf);
-                if (ftruncate(kv->log_fd, offset) == -1)
-                    perror("kv_open: ftruncate");
-                break;
-            }
-
-            fprintf(stderr, "kv_open: corrupt record at offset %lld\n", (long long)offset);
-            free(buf);
-            status = KV_ERR_CORRUPT;
-            goto fail;
-        }
-
-        char *key = malloc(hdr.key_len + 1);
-
-        if (key == NULL)
-        {
-            perror("kv_open: malloc - key");
-            free(buf);
-            status = KV_ERR_NOMEM;
-            goto fail;
-        }
-
-        memcpy(key, buf + HEADER_SIZE, hdr.key_len);
-        key[hdr.key_len] = '\0';
-
-        if (hdr.flags == 0)
-        {
-            int r = hashmap_delete(&kv->map, key);
-            if (r == 0)
-            {
-                fprintf(stderr, "kv_open: hashmap_delete failed: tombstone for a missing key\n");
-                free(buf);
-                free(key);
-                status = KV_ERR_CORRUPT;
-                goto fail;
-            }
-        }
-        else
-        {
-            loc_t *loc = malloc(sizeof(loc_t));
-
-            if (loc == NULL)
-            {
-                perror("kv_open: malloc - loc");
-                free(buf);
-                free(key);
-                status = KV_ERR_NOMEM;
-                goto fail;
-            }
-
-            loc->offset = offset;
-            loc->size = rec_size;
-            int r = hashmap_add(&kv->map, key, loc);
-
-            if (r == 0)
-            {
-                fprintf(stderr, "kv_open: hashmap_add failed\n");
-                free(buf);
-                free(key);
-                free(loc);
-                status = KV_ERR_NOMEM;
-                goto fail;
-            }
-        }
-
-        free(key);
-        free(buf);
-
-        offset += rec_size;
+        append_segment(&seg, &kv->segments);
     }
 
-    kv->write_offset = offset;
-    kv->last_sync = get_timestamp_ms();
+    sort_segments(&kv->segments);
+
+    for (int i = 0; i < (int)kv->segments.size; i++)
+    {
+        if ((status = replay_segment(kv, &kv->segments.items[i])) != KV_OK)
+        {
+            fprintf(stderr, "kv_open: replay_segment\n");
+            goto fail;
+        }
+    }
+
+    closedir(kv_dir);
 
     *out = kv;
 
     return KV_OK;
 
 fail:
-    if (kv->log_fd != -1)
+    for (int i = 0; i < (int)kv->segments.size; i++)
     {
-        close(kv->log_fd);
-        kv->log_fd = -1;
+        segment_t *seg = &kv->segments.items[i];
+        if (seg->fd != -1)
+        {
+            close(seg->fd);
+            seg->fd = -1;
+        }
     }
+
+    closedir(kv_dir);
+
     if (kv->dir_fd != -1)
     {
         close(kv->dir_fd);
         kv->dir_fd = -1;
     }
+
     hashmap_destroy(&kv->map);
+    free(kv->segments.items);
     free(kv);
     *out = NULL;
     return status;
@@ -394,7 +561,7 @@ kv_status_t kv_put(kv_t *kv, char *key, char *value)
         .key_len = strlen(key),
         .val_len = strlen(value)};
 
-    int rec_size = HEADER_SIZE + hdr.key_len + hdr.val_len;
+    size_t rec_size = HEADER_SIZE + hdr.key_len + hdr.val_len;
 
     uint8_t *buf = malloc(rec_size);
 
@@ -411,7 +578,17 @@ kv_status_t kv_put(kv_t *kv, char *key, char *value)
     hdr.crc = crc32(buf + sizeof(hdr.crc), rec_size - sizeof(hdr.crc));
     put_u32(buf, hdr.crc);
 
-    if (write_full(kv->log_fd, buf, rec_size, kv->write_offset) < 0)
+    kv_status_t status;
+    if ((status = maybe_roll_new_segment(kv, rec_size)) != KV_OK)
+    {
+        fprintf(stderr, "kv_put: maybe_roll_new_segment\n");
+        free(buf);
+        return status;
+    }
+
+    segment_t *active_seg = get_active_segment(&kv->segments);
+
+    if (write_full(active_seg->fd, buf, rec_size, kv->write_offset) < 0)
     {
         kv_status_t status = io_error("kv_put: write_full");
         int saved_errno = errno;
@@ -419,7 +596,7 @@ kv_status_t kv_put(kv_t *kv, char *key, char *value)
         free(buf);
 
         // drop any half-written record so the log still ends on a record boundary
-        if (ftruncate(kv->log_fd, kv->write_offset) == -1)
+        if (ftruncate(active_seg->fd, kv->write_offset) == -1)
             perror("kv_put: ftruncate");
 
         errno = saved_errno;
@@ -443,6 +620,7 @@ kv_status_t kv_put(kv_t *kv, char *key, char *value)
         return KV_ERR_NOMEM;
     }
 
+    loc->file_id = active_seg->id;
     loc->offset = kv->write_offset;
     loc->size = rec_size;
 
@@ -488,7 +666,16 @@ kv_status_t kv_get(kv_t *kv, char *key, char **value)
         return KV_ERR_NOMEM;
     }
 
-    ssize_t n = read_full(kv->log_fd, rcd, loc->size, loc->offset);
+    segment_t *seg = get_segment_by_id(&kv->segments, loc->file_id);
+
+    if (seg == NULL)
+    {
+        perror("kv_get: get_segment_by_id");
+        free(rcd);
+        return KV_ERR_OTHER;
+    }
+
+    ssize_t n = read_full(seg->fd, rcd, loc->size, loc->offset);
 
     if (n < 0)
     {
@@ -588,7 +775,17 @@ kv_status_t kv_delete(kv_t *kv, char *key)
     hdr.crc = crc32(buf + sizeof(hdr.crc), rec_size - sizeof(hdr.crc));
     put_u32(buf, hdr.crc);
 
-    if (write_full(kv->log_fd, buf, rec_size, kv->write_offset) < 0)
+    kv_status_t status;
+    if ((status = maybe_roll_new_segment(kv, rec_size)) != KV_OK)
+    {
+        fprintf(stderr, "kv_put: maybe_roll_new_segment\n");
+        free(buf);
+        return status;
+    }
+
+    segment_t *active_seg = get_active_segment(&kv->segments);
+
+    if (write_full(active_seg->fd, buf, rec_size, kv->write_offset) < 0)
     {
         kv_status_t status = io_error("kv_delete: write_full");
         int saved_errno = errno;
@@ -596,7 +793,7 @@ kv_status_t kv_delete(kv_t *kv, char *key)
         free(buf);
 
         // drop any half-written record so the log still ends on a record boundary
-        if (ftruncate(kv->log_fd, kv->write_offset) == -1)
+        if (ftruncate(active_seg->fd, kv->write_offset) == -1)
             perror("kv_delete: ftruncate");
 
         errno = saved_errno;
@@ -611,14 +808,7 @@ kv_status_t kv_delete(kv_t *kv, char *key)
         return KV_ERR_SYNC;
     }
 
-    r = hashmap_delete(&kv->map, key);
-
-    if (r == 0)
-    {
-        fprintf(stderr, "kv_delete: hashmap_delete failed\n");
-        free(buf);
-        return KV_ERR_NOMEM; // the key exists, so only a failed resize can fail here
-    }
+    hashmap_delete(&kv->map, key);
 
     kv->write_offset += rec_size;
 
@@ -632,12 +822,25 @@ void kv_close(kv_t *kv)
     if (kv == NULL)
         return;
 
-    if (fdatasync(kv->log_fd) == -1)
-        perror("kv_close: fdatasync");
+    for (int i = 0; i < (int)kv->segments.size; i++)
+    {
+        segment_t *seg = &kv->segments.items[i];
 
-    close(kv->log_fd);
+        if (seg->fd == -1)
+            continue;
+
+        if (fdatasync(seg->fd) == -1)
+            perror("kv_close: fdatasync");
+
+        close(seg->fd);
+    }
+
+    if (fsync(kv->dir_fd) == -1)
+        perror("kv_close: fsync");
+
     close(kv->dir_fd);
     hashmap_destroy(&kv->map);
+    free(kv->segments.items);
     free(kv);
 }
 
@@ -649,20 +852,75 @@ kv_status_t kv_reset(kv_t *kv)
     if (kv->sync_failed)
         return KV_ERR_SYNC;
 
-    if (ftruncate(kv->log_fd, 0) == -1)
-        return io_error("kv_reset: ftruncate");
+    segment_t *active_seg = get_active_segment(&kv->segments);
+
+    uint32_t new_id = active_seg->id + 1;
+
+    char filename[32];
+    get_segment_name(new_id, filename);
+
+    int new_fd = create_file_in_dir(kv->dir_fd, filename, O_RDWR | O_CREAT, 0644);
+
+    if (new_fd == -1)
+    {
+        fprintf(stderr, "maybe_roll_new_segment: create_file_in_dir\n");
+        return KV_ERR_IO;
+    }
+
+    if (fdatasync(new_fd) == -1)
+    {
+        perror("kv_reset: fdatasync");
+        close(new_fd);
+        return KV_ERR_SYNC;
+    }
+
+    segment_t new_active_seg = {
+        .fd = new_fd,
+        .id = new_id};
+
+    for (int i = 0; i < (int)kv->segments.size; i++)
+    {
+        segment_t *seg = &kv->segments.items[i];
+
+        if (seg->fd != -1)
+        {
+            close(seg->fd);
+            seg->fd = -1;
+        }
+
+        char filename[32];
+        get_segment_name(seg->id, filename);
+
+        if (unlinkat(kv->dir_fd, filename, 0) == -1)
+        {
+            perror("kv_reset: unlink");
+            kv->sync_failed = true;
+            close(new_fd);
+            return KV_ERR_IO;
+        }
+
+        if (fsync(kv->dir_fd) == -1)
+        {
+            perror("kv_reset: fysnc");
+            kv->sync_failed = true;
+            close(new_fd);
+            return KV_ERR_SYNC;
+        }
+    }
+
+    kv->segments.size = 0;
+
+    if (append_segment(&new_active_seg, &kv->segments) == -1)
+    {
+        fprintf(stderr, "maybe_roll_new_segment: append_segment\n");
+        close(new_fd);
+        return KV_ERR_OTHER;
+    }
 
     kv->last_sync = get_timestamp_ms();
     hashmap_destroy(&kv->map);
     hashmap_init(&kv->map, free);
     kv->write_offset = 0;
-
-    if (fdatasync(kv->log_fd) == -1)
-    {
-        perror("kv_reset: fdatasync");
-        kv->sync_failed = true;
-        return KV_ERR_SYNC;
-    }
 
     return KV_OK;
 }

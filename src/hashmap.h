@@ -20,7 +20,7 @@ typedef struct
 void hashmap_init(hashmap_t *map, free_fn free_value);
 int hashmap_add(hashmap_t *map, char *key, void *value);
 int hashmap_get(hashmap_t *map, char *key, void **value);
-int hashmap_delete(hashmap_t *map, char *key);
+void hashmap_delete(hashmap_t *map, char *key);
 void hashmap_destroy(hashmap_t *map);
 
 #endif
