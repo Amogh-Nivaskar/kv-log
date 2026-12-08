@@ -65,12 +65,45 @@ int open_or_create_dir(const char *path, mode_t mode)
     return dir_fd;
 }
 
-int open_file_in_dir(const int dirfd, const char *file, int oflags, mode_t mode)
+int open_file_in_dir(const int dirfd, const char *file, int oflags)
+{
+    int file_fd;
+    do
+    {
+        file_fd = openat(dirfd, file, oflags);
+    } while (file_fd == -1 && errno == EINTR);
+
+    return file_fd;
+}
+
+int create_file_in_dir(const int dirfd, const char *file, int oflags, mode_t mode)
 {
     int file_fd;
     do
     {
         file_fd = openat(dirfd, file, oflags, mode);
+    } while (file_fd == -1 && errno == EINTR);
+
+    return file_fd;
+}
+
+int open_file_by_name(const char *file, int oflags)
+{
+    int file_fd;
+    do
+    {
+        file_fd = open(file, oflags);
+    } while (file_fd == -1 && errno == EINTR);
+
+    return file_fd;
+}
+
+int create_file_by_name(const char *file, int oflags, mode_t mode)
+{
+    int file_fd;
+    do
+    {
+        file_fd = open(file, oflags, mode);
     } while (file_fd == -1 && errno == EINTR);
 
     return file_fd;

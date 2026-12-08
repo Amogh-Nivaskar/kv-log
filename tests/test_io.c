@@ -131,8 +131,8 @@ void test_read_at_or_past_eof_returns_zero(void)
 
     char in[4];
 
-    assert(read_full(fd, in, sizeof(in), 5) == 0);    // exactly at EOF
-    assert(read_full(fd, in, sizeof(in), 100) == 0);  // well past EOF
+    assert(read_full(fd, in, sizeof(in), 5) == 0);   // exactly at EOF
+    assert(read_full(fd, in, sizeof(in), 100) == 0); // well past EOF
 
     close_scratch(fd);
 
@@ -401,7 +401,7 @@ void test_open_file_in_dir_creates_inside_dir(void)
     assert(dir_fd >= 0);
 
     mode_t old_mask = umask(0);
-    int fd = open_file_in_dir(dir_fd, name, O_RDWR | O_CREAT, 0640);
+    int fd = create_file_in_dir(dir_fd, name, O_RDWR | O_CREAT, 0640);
     umask(old_mask);
 
     assert(fd >= 0);
@@ -412,7 +412,7 @@ void test_open_file_in_dir_creates_inside_dir(void)
     close(fd);
 
     // reopening with O_CREAT but no O_TRUNC keeps what was there
-    fd = open_file_in_dir(dir_fd, name, O_RDWR | O_CREAT, 0640);
+    fd = create_file_in_dir(dir_fd, name, O_RDWR | O_CREAT, 0640);
     assert(fd >= 0);
 
     char in[5];
@@ -439,7 +439,7 @@ void test_open_file_in_dir_passes_flags(void)
     int dir_fd = open_or_create_dir(root, 0755);
     assert(dir_fd >= 0);
 
-    int fd = open_file_in_dir(dir_fd, "flags.log", O_RDONLY, 0);
+    int fd = create_file_in_dir(dir_fd, "flags.log", O_RDONLY, 0);
     assert(fd >= 0);
     assert(!has_cloexec(fd));
 
@@ -448,16 +448,16 @@ void test_open_file_in_dir_passes_flags(void)
     assert(errno == EBADF);
     close(fd);
 
-    fd = open_file_in_dir(dir_fd, "flags.log", O_RDONLY | O_CLOEXEC, 0);
+    fd = create_file_in_dir(dir_fd, "flags.log", O_RDONLY | O_CLOEXEC, 0);
     assert(fd >= 0);
     assert(has_cloexec(fd));
     close(fd);
 
     errno = 0;
-    assert(open_file_in_dir(dir_fd, "flags.log", O_WRONLY | O_CREAT | O_EXCL, 0644) == -1);
+    assert(create_file_in_dir(dir_fd, "flags.log", O_WRONLY | O_CREAT | O_EXCL, 0644) == -1);
     assert(errno == EEXIST);
 
-    fd = open_file_in_dir(dir_fd, "flags.log", O_WRONLY | O_TRUNC, 0);
+    fd = create_file_in_dir(dir_fd, "flags.log", O_WRONLY | O_TRUNC, 0);
     assert(fd >= 0);
     close(fd);
     assert(stat_of(path).st_size == 0);
@@ -482,12 +482,12 @@ void test_open_file_in_dir_errors(void)
 
     // missing file without O_CREAT
     errno = 0;
-    assert(open_file_in_dir(dir_fd, "absent.log", O_RDONLY, 0) == -1);
+    assert(create_file_in_dir(dir_fd, "absent.log", O_RDONLY, 0) == -1);
     assert(errno == ENOENT);
 
     // a descriptor that is not open
     errno = 0;
-    assert(open_file_in_dir(-1, "plain.log", O_RDONLY, 0) == -1);
+    assert(create_file_in_dir(-1, "plain.log", O_RDONLY, 0) == -1);
     assert(errno == EBADF);
 
     // a descriptor that is open on a file, not a directory
@@ -495,7 +495,7 @@ void test_open_file_in_dir_errors(void)
     assert(file_fd != -1);
 
     errno = 0;
-    assert(open_file_in_dir(file_fd, "plain.log", O_RDONLY, 0) == -1);
+    assert(create_file_in_dir(file_fd, "plain.log", O_RDONLY, 0) == -1);
     assert(errno == ENOTDIR);
 
     close(file_fd);
@@ -530,7 +530,7 @@ void test_dir_fd_follows_the_directory(void)
     assert(home_fd != -1);
     assert(chdir(other) == 0);
 
-    int fd = open_file_in_dir(dir_fd, "made.log", O_WRONLY | O_CREAT, 0644);
+    int fd = create_file_in_dir(dir_fd, "made.log", O_WRONLY | O_CREAT, 0644);
 
     assert(fchdir(home_fd) == 0);
     assert(fd >= 0);
